@@ -107,9 +107,17 @@ type Client struct {
 	caps   imap.CapSet
 	log    zerolog.Logger
 
-	// idRequired is set when Login only succeeded after sending an IMAP ID
-	// in response to an "Unsafe Login" rejection; the pool persists it.
+	// idRequired is set when an "Unsafe Login" rejection made the client send
+	// an IMAP ID command (either during Login or before a later mailbox
+	// command such as SELECT/APPEND) before the server accepted it; the pool
+	// persists it on the account so later connections identify up front.
 	idRequired bool
+
+	// onIDRequired, when set, is invoked once when idRequired flips to true.
+	// The connection pool wires this to its idRequiredCallback so accounts
+	// that only demand ID for mailbox commands (NetEase 163/126/yeah.net)
+	// get flagged too, not just those that reject LOGIN.
+	onIDRequired func()
 }
 
 // NewClient creates a new IMAP client but does not connect
@@ -271,7 +279,7 @@ func (c *Client) Login() error {
 		if idErr := c.sendID(); idErr == nil {
 			err = c.authenticate(authType)
 			if err == nil {
-				c.idRequired = true
+				c.markIDRequired()
 			}
 		}
 	}
@@ -333,10 +341,48 @@ func isUnsafeLoginError(err error) bool {
 	return strings.Contains(strings.ToLower(err.Error()), "unsafe login")
 }
 
-// IDRequired reports whether this connection's login only succeeded after
-// identifying with an IMAP ID command (so the account should be flagged).
+// IDRequired reports whether this connection had to identify with an IMAP ID
+// command before the server accepted it (so the account should be flagged).
 func (c *Client) IDRequired() bool {
 	return c.idRequired
+}
+
+// SetOnIDRequired registers a callback fired once when the connection learns
+// (possibly after Login, on a later command) that the server requires ID.
+func (c *Client) SetOnIDRequired(fn func()) {
+	c.onIDRequired = fn
+}
+
+// markIDRequired records the learned ID requirement and notifies the pool.
+func (c *Client) markIDRequired() {
+	if c.idRequired {
+		return
+	}
+	c.idRequired = true
+	if c.onIDRequired != nil {
+		c.onIDRequired()
+	}
+}
+
+// identifyAfterUnsafeLogin handles NetEase/Coremail servers (163.com, 126.com,
+// yeah.net, qiye.163.com) that accept LOGIN without an ID command but reject
+// the first mailbox command (EXAMINE/SELECT, APPEND) with "NO ... Unsafe
+// Login. Please contact kefu@188.com for help". When err is such a rejection
+// and the server advertises ID, it sends the ID command and returns true so
+// the caller retries its command once. The caller calls markIDRequired on
+// success. Mirrors the retry in Login, which only catches servers that reject
+// LOGIN itself (the QQ/Coremail variant observed on 163: LOGIN returns OK).
+func (c *Client) identifyAfterUnsafeLogin(err error) bool {
+	if err == nil || c.config.SendID || !isUnsafeLoginError(err) || !c.caps.Has(imap.CapID) {
+		return false
+	}
+	c.log.Info().
+		Str("host", c.config.Host).
+		Msg("Server requires IMAP ID before mailbox command (Unsafe Login); identifying and retrying once")
+	if idErr := c.sendID(); idErr != nil {
+		return false
+	}
+	return true
 }
 
 // loginPassword authenticates using password (LOGIN or SASL PLAIN). A
@@ -637,19 +683,23 @@ func determineFolderType(name string, attrs []imap.MailboxAttr) FolderType {
 		}
 	}
 
-	// Fall back to name matching
+	// Fall back to name matching. Chinese names cover NetEase (163/126/yeah.net),
+	// Sina and QQ webmail folders on servers that omit RFC 6154 SPECIAL-USE
+	// attributes (e.g. "已发送", "草稿箱", "已删除", "垃圾邮件").
 	switch {
 	case name == "INBOX":
 		return FolderTypeInbox
-	case containsIgnoreCase(name, "sent"):
+	case containsIgnoreCase(name, "sent") || strings.Contains(name, "已发送"):
 		return FolderTypeSent
-	case containsIgnoreCase(name, "draft"):
+	case containsIgnoreCase(name, "draft") || strings.Contains(name, "草稿"):
 		return FolderTypeDrafts
-	case containsIgnoreCase(name, "trash") || containsIgnoreCase(name, "deleted") || containsIgnoreCase(name, "bin"):
+	case containsIgnoreCase(name, "trash") || containsIgnoreCase(name, "deleted") || containsIgnoreCase(name, "bin") ||
+		strings.Contains(name, "已删除") || strings.Contains(name, "废纸篓") || strings.Contains(name, "回收站"):
 		return FolderTypeTrash
-	case containsIgnoreCase(name, "spam") || containsIgnoreCase(name, "junk"):
+	case containsIgnoreCase(name, "spam") || containsIgnoreCase(name, "junk") ||
+		strings.Contains(name, "垃圾邮件") || strings.Contains(name, "垃圾箱"):
 		return FolderTypeSpam
-	case containsIgnoreCase(name, "archive"):
+	case containsIgnoreCase(name, "archive") || strings.Contains(name, "归档"):
 		return FolderTypeArchive
 	case containsIgnoreCase(name, "all mail"):
 		return FolderTypeAll
@@ -699,6 +749,31 @@ func hasSpecialUseAttr(attrs []string) bool {
 	return false
 }
 
+// selectMailbox sends SELECT for one mailbox, running Wait() in a goroutine
+// to allow context cancellation since Wait() blocks indefinitely.
+func (c *Client) selectMailbox(ctx context.Context, name string, opts *imap.SelectOptions) (*imap.SelectData, error) {
+	type selectResult struct {
+		data *imap.SelectData
+		err  error
+	}
+	resultCh := make(chan selectResult, 1)
+	go func() {
+		data, err := c.client.Select(name, opts).Wait()
+		resultCh <- selectResult{data, err}
+	}()
+
+	select {
+	case <-ctx.Done():
+		c.log.Debug().Str("mailbox", name).Msg("Select cancelled by context")
+		return nil, ctx.Err()
+	case result := <-resultCh:
+		if result.err != nil {
+			return nil, fmt.Errorf("failed to select mailbox: %w", result.err)
+		}
+		return result.data, nil
+	}
+}
+
 // SelectMailbox selects a mailbox and returns its status.
 // Uses a goroutine to allow context cancellation since Wait() blocks indefinitely.
 func (c *Client) SelectMailbox(ctx context.Context, name string) (*Mailbox, error) {
@@ -721,47 +796,39 @@ func (c *Client) SelectMailbox(ctx context.Context, name string) (*Mailbox, erro
 		selectOpts = &imap.SelectOptions{CondStore: true}
 	}
 
-	// Run Wait() in a goroutine to allow context cancellation
-	type selectResult struct {
-		data *imap.SelectData
-		err  error
+	data, err := c.selectMailbox(ctx, name, selectOpts)
+	// NetEase/Coremail servers (163/126/yeah.net) can accept LOGIN but answer
+	// the first SELECT with "NO ... Unsafe Login" until an IMAP ID command is
+	// sent. Identify once and retry; remember the requirement for the account.
+	if err != nil && c.identifyAfterUnsafeLogin(err) {
+		data, err = c.selectMailbox(ctx, name, selectOpts)
+		if err == nil {
+			c.markIDRequired()
+		}
 	}
-	resultCh := make(chan selectResult, 1)
-	go func() {
-		data, err := c.client.Select(name, selectOpts).Wait()
-		resultCh <- selectResult{data, err}
-	}()
-
-	// Wait for either result or context cancellation
-	select {
-	case <-ctx.Done():
-		c.log.Debug().Str("mailbox", name).Msg("Select cancelled by context")
-		return nil, ctx.Err()
-	case result := <-resultCh:
-		if result.err != nil {
-			return nil, fmt.Errorf("failed to select mailbox: %w", result.err)
-		}
-
-		mb := &Mailbox{
-			Name:        name,
-			UIDValidity: result.data.UIDValidity,
-			UIDNext:     uint32(result.data.UIDNext),
-			Messages:    result.data.NumMessages,
-		}
-
-		// Get highest mod seq if available
-		if result.data.HighestModSeq != 0 {
-			mb.HighestModSeq = result.data.HighestModSeq
-		}
-
-		c.log.Debug().
-			Str("mailbox", name).
-			Uint32("messages", result.data.NumMessages).
-			Uint32("uidValidity", result.data.UIDValidity).
-			Msg("Selected mailbox")
-
-		return mb, nil
+	if err != nil {
+		return nil, err
 	}
+
+	mb := &Mailbox{
+		Name:        name,
+		UIDValidity: data.UIDValidity,
+		UIDNext:     uint32(data.UIDNext),
+		Messages:    data.NumMessages,
+	}
+
+	// Get highest mod seq if available
+	if data.HighestModSeq != 0 {
+		mb.HighestModSeq = data.HighestModSeq
+	}
+
+	c.log.Debug().
+		Str("mailbox", name).
+		Uint32("messages", data.NumMessages).
+		Uint32("uidValidity", data.UIDValidity).
+		Msg("Selected mailbox")
+
+	return mb, nil
 }
 
 // statusOptions is the STATUS item set every folder-stage and message-stage
@@ -898,29 +965,45 @@ func (c *Client) AppendMessage(mailbox string, flags []imap.Flag, date time.Time
 		options.Time = date
 	}
 
-	appendCmd := c.client.Append(mailbox, int64(len(msg)), options)
+	appendOnce := func() (imap.UID, error) {
+		appendCmd := c.client.Append(mailbox, int64(len(msg)), options)
 
-	// Write the message data
-	if _, err := appendCmd.Write(msg); err != nil {
-		return 0, fmt.Errorf("failed to write message data: %w", err)
+		// Write the message data
+		if _, err := appendCmd.Write(msg); err != nil {
+			return 0, fmt.Errorf("failed to write message data: %w", err)
+		}
+
+		if err := appendCmd.Close(); err != nil {
+			return 0, fmt.Errorf("failed to close append command: %w", err)
+		}
+
+		// Wait for the response
+		data, err := appendCmd.Wait()
+		if err != nil {
+			return 0, fmt.Errorf("failed to append message: %w", err)
+		}
+		return data.UID, nil
 	}
 
-	if err := appendCmd.Close(); err != nil {
-		return 0, fmt.Errorf("failed to close append command: %w", err)
+	uid, err := appendOnce()
+	// Same NetEase/Coremail "Unsafe Login" gate as SELECT: identify and retry
+	// once if the server refuses APPEND until it has seen an ID command.
+	if err != nil && c.identifyAfterUnsafeLogin(err) {
+		uid, err = appendOnce()
+		if err == nil {
+			c.markIDRequired()
+		}
 	}
-
-	// Wait for the response
-	data, err := appendCmd.Wait()
 	if err != nil {
-		return 0, fmt.Errorf("failed to append message: %w", err)
+		return 0, err
 	}
 
 	c.log.Debug().
 		Str("mailbox", mailbox).
-		Uint32("uid", uint32(data.UID)).
+		Uint32("uid", uint32(uid)).
 		Msg("Message appended successfully")
 
-	return data.UID, nil
+	return uid, nil
 }
 
 // DeleteMessageByUID marks a message as deleted and expunges it

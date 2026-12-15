@@ -1,0 +1,71 @@
+name: Build CN Windows
+
+# Cloud build for the Chinese-provider fork: builds the Windows amd64
+# installer when the branch is pushed or the workflow is triggered by hand.
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - feat/cn-mail-providers
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    env:
+      GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+      GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+      MICROSOFT_CLIENT_ID: ${{ secrets.MICROSOFT_CLIENT_ID }}
+      GOOGLE_TESTING_CLIENT_ID: ${{ secrets.GOOGLE_TESTING_CLIENT_ID }}
+      GOOGLE_TESTING_CLIENT_SECRET: ${{ secrets.GOOGLE_TESTING_CLIENT_SECRET }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: '1.25'
+          cache: true
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+
+      - name: Install Wails CLI
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.16.0
+
+      - name: Install Windows dependencies (NSIS)
+        shell: pwsh
+        run: |
+          choco install nsis -y --no-progress
+          Add-Content -Path $env:GITHUB_PATH -Value "C:\Program Files (x86)\NSIS"
+
+      - name: Install frontend dependencies
+        shell: pwsh
+        run: |
+          cd frontend
+          npm install
+
+      - name: Run Go tests (imap/sync)
+        run: go test ./internal/imap/... ./internal/sync/...
+
+      - name: Build (Windows amd64)
+        shell: pwsh
+        run: |
+          $env:GOARCH = 'amd64'
+          make build-windows-installer
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item build/bin/aerion-amd64-installer.exe dist/Aerion-CN-windows-amd64-setup.exe
+          Copy-Item build/bin/aerion.exe dist/Aerion-CN-windows-amd64.exe
+          Get-ChildItem dist | Format-Table Name, Length
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: aerion-cn-windows-amd64
+          path: dist/*
+          retention-days: 7

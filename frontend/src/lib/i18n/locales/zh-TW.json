@@ -594,6 +594,8 @@
     "notesProton": "需要本機執行 ProtonMail Bridge",
     "notesFastmail": "使用「設定 > 隱私權與安全」的應用程式密碼",
     "notesAppPassword": "需要應用程式密碼",
+    "notesAuthCode": "需在網頁版郵箱設定中開啟 IMAP/SMTP 並取得授權碼，密碼欄請填寫授權碼而非登入密碼",
+    "notesExmail": "需在管理後台開啟 IMAP/SMTP，密碼欄請填寫用戶端專用密碼",
     "syncSettings": "同步設定",
     "syncOptions": "同步選項",
     "oauthReauthorized": "重新授權成功！",

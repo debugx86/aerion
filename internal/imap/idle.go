@@ -47,9 +47,9 @@ func DefaultIdleConfig() IdleConfig {
 		ReconnectBackoff:     1 * time.Second,
 		MaxReconnectBackoff:  5 * time.Minute,
 		MaxReconnectAttempts: 10,
-		EventSendTimeout:     2 * time.Second,  // Don't block forever on event send
-		HealthCheckEnabled:   true,             // Verify connection before IDLE
-		ShutdownTimeout:      5 * time.Second,  // Graceful shutdown timeout
+		EventSendTimeout:     2 * time.Second, // Don't block forever on event send
+		HealthCheckEnabled:   true,            // Verify connection before IDLE
+		ShutdownTimeout:      5 * time.Second, // Graceful shutdown timeout
 	}
 }
 
@@ -412,11 +412,25 @@ func (ic *IdleConnection) ensureConnected(ctx context.Context) error {
 		return fmt.Errorf("server does not support IDLE")
 	}
 
-	// Select INBOX
-	selectCmd := client.Select(ic.folder, nil)
-	if _, err := selectCmd.Wait(); err != nil {
-		client.Close()
-		return fmt.Errorf("failed to select INBOX: %w", err)
+	// Select INBOX. NetEase/Coremail servers (163/126/yeah.net) can accept
+	// LOGIN but answer the first SELECT with "NO ... Unsafe Login" until they
+	// have seen an IMAP ID command; identify and retry once when that happens.
+	if _, err := client.Select(ic.folder, nil).Wait(); err != nil {
+		retryErr := err
+		if isUnsafeLoginError(retryErr) && !creds.SendID && client.Caps().Has(imap.CapID) {
+			ic.log.Info().Msg("IDLE: server requires IMAP ID before SELECT (Unsafe Login); identifying and retrying once")
+			if _, idErr := client.ID(&imap.IDData{
+				Name:    creds.ClientName,
+				Version: creds.ClientVersion,
+				Vendor:  creds.ClientVendor,
+			}).Wait(); idErr == nil {
+				_, retryErr = client.Select(ic.folder, nil).Wait()
+			}
+		}
+		if retryErr != nil {
+			client.Close()
+			return fmt.Errorf("failed to select INBOX: %w", retryErr)
+		}
 	}
 
 	ic.mu.Lock()

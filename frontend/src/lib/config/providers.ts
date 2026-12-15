@@ -5,6 +5,15 @@ import fastmailIcon from '$lib/icons/providers/fastmail.svg?url'
 import zohoIcon from '$lib/icons/providers/zoho.svg?url'
 import gmxIcon from '$lib/icons/providers/gmx.svg?url'
 import mailcomIcon from '$lib/icons/providers/mailcom.svg?url'
+import qqmailIcon from '$lib/icons/providers/qqmail.svg?url'
+import qqexmailIcon from '$lib/icons/providers/qqexmail.svg?url'
+import netease163Icon from '$lib/icons/providers/netease163.svg?url'
+import netease126Icon from '$lib/icons/providers/netease126.svg?url'
+import neteaseyeahIcon from '$lib/icons/providers/neteaseyeah.svg?url'
+import neteaseqiyeIcon from '$lib/icons/providers/neteaseqiye.svg?url'
+import aliyunmailIcon from '$lib/icons/providers/aliyunmail.svg?url'
+import aliyunqiyeIcon from '$lib/icons/providers/aliyunqiye.svg?url'
+import sinaIcon from '$lib/icons/providers/sina.svg?url'
 
 export type SecurityType = 'none' | 'tls' | 'starttls'
 export type AuthMethod = 'password' | 'oauth2'
@@ -155,6 +164,130 @@ export const providers: EmailProvider[] = [
     domains: ['mail.com'],
     imap: { host: 'imap.mail.com', port: 993, security: 'tls' },
     smtp: { host: 'smtp.mail.com', port: 587, security: 'starttls' },
+    usernameIsEmail: true,
+  },
+  // ---- Chinese providers (QQ / NetEase / Aliyun / Sina) ----
+  // Endpoints follow the settings published by each provider and the
+  // preset tables used by open-source mail clients (e.g. clawbench's
+  // internal/mail/preset.go and QwenPaw's qwenpawmail providers.py).
+  // QQ, NetEase and Sina require an authorization code (授权码) generated
+  // in webmail instead of the login password; NetEase's IMAP server also
+  // needs an RFC 2971 ID command, which the Go IMAP client sends
+  // automatically when the server answers "Unsafe Login".
+  {
+    id: 'qq',
+    name: 'QQ 邮箱',
+    icon: 'mdi:email-outline',
+    iconSrc: qqmailIcon,
+    domains: ['qq.com', 'vip.qq.com', 'foxmail.com'],
+    imap: { host: 'imap.qq.com', port: 993, security: 'tls' },
+    smtp: { host: 'smtp.qq.com', port: 465, security: 'tls' },
+    notes: 'Requires authorization code from webmail settings (not your login password)',
+    notesKey: 'account.notesAuthCode',
+    usernameIsEmail: true,
+  },
+  {
+    id: 'qqexmail',
+    name: '腾讯企业邮',
+    icon: 'mdi:email-outline',
+    iconSrc: qqexmailIcon,
+    domains: [],
+    imap: { host: 'imap.exmail.qq.com', port: 993, security: 'tls' },
+    smtp: { host: 'smtp.exmail.qq.com', port: 465, security: 'tls' },
+    notes: 'Enable IMAP/SMTP in the admin console and use the client-specific password',
+    notesKey: 'account.notesExmail',
+    usernameIsEmail: true,
+  },
+  {
+    id: '163',
+    name: '网易 163',
+    icon: 'mdi:email-outline',
+    iconSrc: netease163Icon,
+    domains: ['163.com'],
+    imap: { host: 'imap.163.com', port: 993, security: 'tls' },
+    smtp: { host: 'smtp.163.com', port: 465, security: 'tls' },
+    notes: 'Requires authorization code from webmail settings (not your login password)',
+    notesKey: 'account.notesAuthCode',
+    usernameIsEmail: true,
+  },
+  {
+    id: '126',
+    name: '网易 126',
+    icon: 'mdi:email-outline',
+    iconSrc: netease126Icon,
+    domains: ['126.com'],
+    imap: { host: 'imap.126.com', port: 993, security: 'tls' },
+    smtp: { host: 'smtp.126.com', port: 465, security: 'tls' },
+    notes: 'Requires authorization code from webmail settings (not your login password)',
+    notesKey: 'account.notesAuthCode',
+    usernameIsEmail: true,
+  },
+  {
+    id: 'yeah',
+    name: '网易 Yeah',
+    icon: 'mdi:email-outline',
+    iconSrc: neteaseyeahIcon,
+    domains: ['yeah.net'],
+    imap: { host: 'imap.yeah.net', port: 993, security: 'tls' },
+    smtp: { host: 'smtp.yeah.net', port: 465, security: 'tls' },
+    notes: 'Requires authorization code from webmail settings (not your login password)',
+    notesKey: 'account.notesAuthCode',
+    usernameIsEmail: true,
+  },
+  {
+    id: 'neteaseqiye',
+    name: '网易企业邮',
+    icon: 'mdi:email-outline',
+    iconSrc: neteaseqiyeIcon,
+    domains: [],
+    imap: { host: 'imap.qiye.163.com', port: 993, security: 'tls' },
+    smtp: { host: 'smtp.qiye.163.com', port: 994, security: 'tls' },
+    notes: 'Requires authorization code from webmail settings (not your login password)',
+    notesKey: 'account.notesAuthCode',
+    usernameIsEmail: true,
+  },
+  {
+    id: 'aliyun',
+    name: '阿里云邮箱',
+    icon: 'mdi:email-outline',
+    iconSrc: aliyunmailIcon,
+    domains: ['aliyun.com'],
+    imap: { host: 'imap.aliyun.com', port: 993, security: 'tls' },
+    smtp: { host: 'smtp.aliyun.com', port: 465, security: 'tls' },
+    usernameIsEmail: true,
+  },
+  {
+    id: 'aliyunqiye',
+    name: '阿里企业邮',
+    icon: 'mdi:email-outline',
+    iconSrc: aliyunqiyeIcon,
+    domains: [],
+    imap: { host: 'imap.qiye.aliyun.com', port: 993, security: 'tls' },
+    smtp: { host: 'smtp.qiye.aliyun.com', port: 465, security: 'tls' },
+    usernameIsEmail: true,
+  },
+  {
+    id: 'sina',
+    name: '新浪邮箱',
+    icon: 'mdi:email-outline',
+    iconSrc: sinaIcon,
+    domains: ['sina.com'],
+    imap: { host: 'imap.sina.com', port: 993, security: 'tls' },
+    smtp: { host: 'smtp.sina.com', port: 465, security: 'tls' },
+    notes: 'Requires authorization code from webmail settings (not your login password)',
+    notesKey: 'account.notesAuthCode',
+    usernameIsEmail: true,
+  },
+  {
+    id: 'sinacn',
+    name: '新浪邮箱 (sina.cn)',
+    icon: 'mdi:email-outline',
+    iconSrc: sinaIcon,
+    domains: ['sina.cn'],
+    imap: { host: 'imap.sina.cn', port: 993, security: 'tls' },
+    smtp: { host: 'smtp.sina.cn', port: 465, security: 'tls' },
+    notes: 'Requires authorization code from webmail settings (not your login password)',
+    notesKey: 'account.notesAuthCode',
     usernameIsEmail: true,
   },
   // Custom/Manual option - always last

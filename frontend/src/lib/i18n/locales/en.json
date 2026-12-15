@@ -594,6 +594,8 @@
     "notesProton": "Requires ProtonMail Bridge running locally",
     "notesFastmail": "Use App Password from Settings > Privacy & Security",
     "notesAppPassword": "Requires App Password",
+    "notesAuthCode": "Requires an authorization code from the webmail settings (enable IMAP/SMTP first); use the code, not your login password",
+    "notesExmail": "Enable IMAP/SMTP in the admin console and use the client-specific password",
     "syncSettings": "Sync Settings",
     "syncOptions": "Sync Options",
     "oauthReauthorized": "Re-authorized successfully!",

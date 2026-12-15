@@ -361,8 +361,15 @@ func (p *Pool) createConnectionWithRetry(ctx context.Context, accountID string, 
 		Str("authType", string(config.AuthType)).
 		Msg("Got credentials, connecting to IMAP server")
 
-	// Create and connect the client
+	// Create and connect the client. The client fires onIDRequired whenever it
+	// learns (during Login OR on the first SELECT/APPEND, as NetEase 163 does)
+	// that the server demands an IMAP ID command, so the account gets flagged.
 	client := NewClient(*config)
+	client.SetOnIDRequired(func() {
+		if p.idRequiredCallback != nil {
+			p.idRequiredCallback(accountID)
+		}
+	})
 
 	// Use a goroutine with context for connection timeout
 	done := make(chan error, 1)
@@ -380,9 +387,6 @@ func (p *Pool) createConnectionWithRetry(ctx context.Context, accountID string, 
 			return
 		}
 		p.log.Debug().Str("account", accountID).Msg("IMAP login successful")
-		if client.IDRequired() && p.idRequiredCallback != nil {
-			p.idRequiredCallback(accountID)
-		}
 		done <- nil
 	}()
 
